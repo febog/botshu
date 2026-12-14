@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <title>Gifter Baubles</title>
+  <style>
+    @property --c {
+      syntax: '<color>';
+      inherits: true;
+      initial-value: #b3261e;
+    }
+
+    html,
+    body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+    }
+
+    /* Positioned every frame by JS (transform). Pop-in uses the separate `scale` property. */
+    .bauble {
+      position: absolute;
+      left: 0;
+      top: 0;
+      will-change: transform;
+      width: var(--d);
+      height: var(--d);
+      font: 700 var(--fs) / 1 Georgia, 'Times New Roman', serif;
+      transition: --c 2s ease;
+      /* smooth recolor */
+      animation: pop 2.2s cubic-bezier(.2, 1.3, .4, 1) both;
+    }
+
+    @keyframes pop {
+      from {
+        scale: 0;
+        opacity: 0;
+      }
+
+      30% {
+        opacity: 1;
+      }
+
+      to {
+        scale: 1;
+        opacity: 1;
+      }
+    }
+
+    /* Gentle bob + sway, desynchronised per bauble via --dl */
+    .swing {
+      position: absolute;
+      inset: 0;
+      animation: bob 6s ease-in-out var(--dl) infinite alternate;
+    }
+
+    @keyframes bob {
+      from {
+        transform: translateY(-4px) rotate(-3deg);
+      }
+
+      to {
+        transform: translateY(4px) rotate(3deg);
+      }
+    }
+
+    .ball {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      overflow: hidden;
+      display: grid;
+      align-content: center;
+      background: radial-gradient(circle at 35% 30%,
+          color-mix(in srgb, var(--c), white 45%), var(--c) 52%, color-mix(in srgb, var(--c), black 58%));
+      box-shadow: 0 8px 16px rgb(0 0 0 / .35), inset 0 -8px 14px rgb(0 0 0 / .2);
+    }
+
+    .ball::before {
+      /* glossy highlight */
+      content: '';
+      position: absolute;
+      left: 17%;
+      top: 9%;
+      width: 32%;
+      height: 17%;
+      border-radius: 50%;
+      rotate: -32deg;
+      background: linear-gradient(rgb(255 255 255 / .8), transparent);
+    }
+
+    .ball b {
+      /* name ribbon */
+      position: relative;
+      text-align: center;
+      white-space: nowrap;
+      padding: .38em 0;
+      background: rgb(255 250 236 / .94);
+      letter-spacing: .02em;
+      color: color-mix(in srgb, var(--c), black 60%);
+      border-block: 1px solid #d9b85a;
+      box-shadow: 0 1px 3px rgb(0 0 0 / .3);
+    }
+
+    .cap {
+      /* gold cap + hanging loop */
+      position: absolute;
+      left: 50%;
+      top: -9%;
+      width: 22%;
+      height: 13%;
+      translate: -50% 0;
+      z-index: 1;
+      border-radius: 3px 3px 1px 1px;
+      background: linear-gradient(90deg, #8a6a1c, #f3d77a 45%, #8a6a1c);
+    }
+
+    .cap::before {
+      content: '';
+      position: absolute;
+      left: 50%;
+      top: -90%;
+      width: 60%;
+      height: 100%;
+      translate: -50% 0;
+      border: 2px solid #d9b85a;
+      border-radius: 50%;
+      box-sizing: border-box;
+    }
+  </style>
+</head>
+
+<body>
+
+  <!-- Your Socket.io client; keep whatever connection setup you already use -->
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    /* ---------- Config ---------- */
+    const PALETTE = {
+      red: '#ca1c13',
+      green: '#008d3f',
+      blue: '#0929c7',
+      purple: '#8b0cdf',
+      orange: '#f77708',
+      gold: '#e2aa0e',
+    };
+    const SPRING = 0.6;      // pull towards the frame
+    const DAMPING = 2.5;     // higher = calmer
+    const MAX_SPEED = 60;    // px/s at 1080p
+    const WANDER = 14;       // slow drift, px/s²
+    const CORNER = 120;      // radius of the frame's rounded top corners, px at 1080p
+    const SIZES = [1, 2, 3]; // size-0 (base), size-1, size-2 as multiples of the base bauble
+
+    /* ---------- State ---------- */
+    const baubles = new Map();                         // lowercase username -> bauble
+    let W = innerWidth, H = innerHeight;
+    addEventListener('resize', () => { W = innerWidth; H = innerHeight; });
+
+    const rand = (a, b) => a + Math.random() * (b - a);
+    const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
+    const scale = () => H / 1080;
+    const toColor = c => PALETTE[String(c).toLowerCase()] ?? (c && CSS.supports('color', c) ? c : null);
+
+    /* ---------- Create / update ---------- */
+    // Adds a bauble for a new user, or recolors / resizes an existing one.
+    // size: 0 (base), 1 or 2 (also accepts 'size-1'); omit to leave an existing bauble's size alone.
+    function upsert(user, color, size) {
+      const key = user.toLowerCase(), col = toColor(color);
+      const mult = SIZES[parseInt(String(size).replace('size-', ''))];   // undefined if missing/invalid
+      const b = baubles.get(key);
+      if (b) {
+        if (col) b.el.style.setProperty('--c', col);
+        if (mult) b.tk = mult;                                    // eased towards in the loop
+        return;
+      }
+
+      const k = scale();
+      const d0 = clamp(user.length * 8.4 + 30, 84, 110) * k;      // base size: bigger for longer names
+      const fs0 = Math.min(21 * k, (d0 - 26 * k) / (user.length * 0.6));   // short names get bigger text
+      const m = mult ?? 1, d = d0 * m, fs = fs0 * m;              // larger sizes scale everything up
+      const palette = Object.values(PALETTE);
+
+      const el = document.createElement('div');
+      el.className = 'bauble';
+      el.style.cssText = `--d:${d}px; --fs:${fs}px; --dl:${-rand(0, 6)}s; --c:${col ?? palette[Math.random() * palette.length | 0]}`;
+      el.innerHTML = '<div class="swing"><i class="cap"></i><div class="ball"><b></b></div></div>';
+      el.querySelector('b').textContent = user;
+      document.body.append(el);
+
+      const nb = {
+        el, r: d / 2, r0: d0 / 2, fs0, k: m, tk: m, vx: 0, vy: 0, ax: 0, ay: 0,
+        x: rand(W * .25, W * .75), y: rand(H * .25, H * .75),   // appears randomly, then drifts to the frame
+        lane: rand(0, 28 * k),                                    // slight depth variation so it isn't a rigid line
+        phase: rand(0, 6.28),
+      };
+      baubles.set(key, nb);
+      render(nb);
+    }
+
+    // For rebuilding the scene later: restore([{ user, color, size }, ...])
+    const restore = list => list.forEach(g => upsert(g.user, g.color, g.size));
+    fetch('/baubles').then(r => r.json()).then(restore);
+
+    const render = b => b.el.style.transform =
+      `translate(${b.x - b.r}px, ${b.y - b.r}px) rotate(${clamp(b.vx * .1, -6, 6)}deg)`;
+
+    /* ---------- Physics ---------- */
+    let last = performance.now();
+    (function tick(now) {
+      requestAnimationFrame(tick);
+      const dt = Math.min((now - last) / 1000, .05); last = now;
+      const k = scale(), list = [...baubles.values()];
+
+      for (const b of list) {
+        if (b.k !== b.tk) {                                       // size changed: grow/shrink smoothly
+          b.k += (b.tk - b.k) * Math.min(1, dt * 2.5);
+          if (Math.abs(b.tk - b.k) < .005) b.k = b.tk;
+          b.r = b.r0 * b.k;
+          b.el.style.setProperty('--d', b.r * 2 + 'px');
+          b.el.style.setProperty('--fs', b.fs0 * b.k + 'px');
+        }
+
+        // Nearest point on the frame: left, top and right sides only (open at the bottom), rounded top corners
+        const m = b.r + 12 * k + b.lane, rc = CORNER * k;
+        const L = m, R = W - m, T = m, B = H - m;
+        let tx = clamp(b.x, L, R), ty = clamp(b.y, T, B);
+        const left = b.x < W / 2, cx = left ? L + rc : R - rc, cy = T + rc;   // center of the nearest corner arc
+        if ((left ? b.x < cx : b.x > cx) && b.y < cy) {           // in a corner zone: project onto the arc
+          const dx = b.x - cx, dy = b.y - cy, n = Math.hypot(dx, dy) || .01;
+          tx = cx + dx / n * rc; ty = cy + dy / n * rc;
+        } else {
+          const edge = Math.min(tx - L, R - tx, ty - T);          // no bottom edge
+          if (edge > 0) {
+            if (edge === tx - L) tx = L; else if (edge === R - tx) tx = R; else ty = T;
+          }
+        }
+        const a = b.phase + now / 1000 * .15;
+        b.ax = (tx - b.x) * SPRING + Math.cos(a) * WANDER * k;
+        b.ay = (ty - b.y) * SPRING + Math.sin(a) * WANDER * k;
+      }
+
+      // Soft collisions: baubles gently nudge each other apart
+      for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+        const p = list[i], q = list[j];
+        let dx = q.x - p.x, dy = q.y - p.y;
+        const dist = Math.hypot(dx, dy) || .01;
+        const overlap = p.r + q.r + 6 * k - dist;
+        if (overlap > 0) {
+          const s = overlap * .5 * Math.min(1, dt * 10) / dist;
+          p.x -= dx * s; p.y -= dy * s; q.x += dx * s; q.y += dy * s;
+        }
+      }
+
+      for (const b of list) {
+        const damp = Math.exp(-DAMPING * dt);
+        b.vx = (b.vx + b.ax * dt) * damp;
+        b.vy = (b.vy + b.ay * dt) * damp;
+        const sp = Math.hypot(b.vx, b.vy), max = MAX_SPEED * k;
+        if (sp > max) { b.vx *= max / sp; b.vy *= max / sp; }
+        b.x = clamp(b.x + b.vx * dt, b.r, W - b.r);
+        b.y = clamp(b.y + b.vy * dt, b.r, H - b.r);
+        render(b);
+      }
+    })(performance.now());
+
+    /* ---------- Socket.io ---------- */
+    // io.emit('bauble', { user: 'JohnDoe1' })                  -> new bauble (random color)
+    // io.emit('bauble', { user: 'JohnDoe1', color: 'blue' })   -> recolor (or create in that color)
+    // io.emit('bauble', { user: 'JohnDoe1', size: 1 })         -> size 0 (base, default), 1 (2x) or 2 (3x)
+    if (typeof io !== 'undefined') {
+      const socket = io();
+      socket.on('bauble', ({ user, color, size }) => upsert(user, color, size));
+    }
+
+    /* ---------- Demo: open the page with ?demo to preview in a normal browser ---------- */
+    if (location.search.includes('demo')) {
+      const names = [];
+      for (let i = 0; i < 24; i++) setTimeout(() => {
+        const n = 'G_' + Math.random().toString(36).slice(2, 2 + rand(3, 12));
+        names.push(n); upsert(n, null, i === 5 ? 2 : i % 7 === 0 ? 1 : 0);
+      }, i * 500);
+      setInterval(() => names.length &&
+        upsert(names[Math.random() * names.length | 0], Object.keys(PALETTE)[Math.random() * 6 | 0]), 4000);
+    }
+  </script>
+</body>
+
+</html>
